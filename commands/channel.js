@@ -675,7 +675,10 @@ module.exports = {
 				return interaction.editReply({ content: `#${channelName} renamed to ${channel}`, flags: MessageFlags.Ephemeral });
 			}
 			case 'move': {
-				let channel = interaction.options.getChannel('channel') ?? interaction.channel;
+				let channel = interaction.options.getChannel('channel');
+				if (!channel) {
+					return global.ephemeralReply(interaction, `No channel selected`);
+				}
 				let category = channel.parent;
 				if (category) {
 					//check if this category has an associated officer role
@@ -721,9 +724,13 @@ module.exports = {
 					try {
 						const action = await response.awaitMessageComponent({ filter: filter, time: 30000 });
 						if (action.customId === 'move_channel_up') {
-							await channel.setPosition(-1, { relative: true, reason: `Requested by ${global.getNameFromMessage(interaction)}` });
+							//await channel.setPosition(-1, { relative: true, reason: `Requested by ${global.getNameFromMessage(interaction)}` });
+							await guild.channels.setPosition(channel.id, -1, { relative: true, reason: `Requested by ${global.getNameFromMessage(interaction)}` });
+							console.log(`${global.getNameFromMessage(interaction)} moved ${channel} up`);
 						} else if (action.customId === 'move_channel_down') {
-							await channel.setPosition(1, { relative: true, reason: `Requested by ${global.getNameFromMessage(interaction)}` });
+							//await channel.setPosition(1, { relative: true, reason: `Requested by ${global.getNameFromMessage(interaction)}` });
+							await guild.channels.setPosition(channel.id, 1, { relative: true, reason: `Requested by ${global.getNameFromMessage(interaction)}` });
+							console.log(`${global.getNameFromMessage(interaction)} moved ${channel} down`);
 						} else {
 							return interaction.editReply({ content: 'Done', components: [], flags: MessageFlags.Ephemeral });
 						}
