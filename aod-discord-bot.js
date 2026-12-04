@@ -94,6 +94,11 @@ try {
 	joinToCreateChannels = { joinToCreateChannels: {}, tempChannels: {} };
 }
 
+//include voice sessions
+const { VoiceSessions } = require('./voice-sessions');
+const voiceSessions = new VoiceSessions(config.voiceSessionsFile || `${__dirname}/config/aod-voice-sessions.json`).load();
+global.voiceSessions = voiceSessions;
+
 //permission levels
 const PERM_OWNER = 8;
 const PERM_ADMIN = 7;
@@ -4591,8 +4596,22 @@ function getJTCButtons(channelInfo, member) {
 global.getJTCButtons = getJTCButtons;
 
 //voiceStateUpdate event handler -- triggered when a user joins or leaves a channel or their status in the channel changes
+function countHumansInChannel(channel) {
+	return channel.members.filter(m => !m.user.bot).size;
+}
+
+function trackVoiceSessions(oldMemberState, newMemberState) {
+	if (oldMemberState.channel && countHumansInChannel(oldMemberState.channel) === 0) {
+		voiceSessions.end(oldMemberState.channelId);
+	}
+	if (newMemberState.channel && !newMemberState.member.user.bot && joinToCreateChannels.joinToCreateChannels[newMemberState.channelId] !== 1) {
+		voiceSessions.start(newMemberState.channelId);
+	}
+}
+
 client.on('voiceStateUpdate', async function(oldMemberState, newMemberState) {
 	if (oldMemberState.channelId != newMemberState.channelId) {
+		trackVoiceSessions(oldMemberState, newMemberState);
 		const guild = oldMemberState.guild;
 		//user changed channels
 		if (oldMemberState.channel) {
@@ -5010,6 +5029,10 @@ client.on('clientReady', async function() {
 	await with_retry(() => guild.commands.fetch());
 	await with_retry(() => client.application.commands.fetch());
 	console.log(`Data fetch complete`);
+
+	voiceSessions.reconcile(guild.channels.cache
+		.filter(c => c.isVoiceBased() && joinToCreateChannels.joinToCreateChannels[c.id] !== 1 && countHumansInChannel(c) > 0)
+		.map(c => c.id));
 
 	let clientMember = guild.members.cache.get(client.user.id);
 	clientMember.setNickname(config.nickname).catch(console.log);
