@@ -4867,7 +4867,50 @@ async function checkRemoveDependentRoles(guild, role, member) {
 	return Promise.resolve();
 }
 
+async function reportTrackerTimeout(discordId, untilTimestamp) {
+	if (!config.trackerAPIURL || !config.trackerAPIToken)
+		return false;
+	try {
+		const response = await fetchTimeout(`${config.trackerAPIURL}/discord-timeouts`, 5000, {
+			method: 'post',
+			body: JSON.stringify({
+				discord_id: discordId,
+				until: untilTimestamp ? new Date(untilTimestamp).toISOString() : null
+			}),
+			headers: {
+				'User-Agent': 'Discord Bot',
+				'Content-Type': 'application/json',
+				'Accept': 'application/json',
+				'Authorization': `Bearer ${config.trackerAPIToken}`
+			}
+		});
+		if (!response.ok) {
+			console.log(`Tracker rejected timeout report for ${discordId}: HTTP ${response.status}`);
+			return false;
+		}
+		return true;
+	} catch (err) {
+		console.log(`Failed to report timeout for ${discordId} to tracker: ${err}`);
+		return false;
+	}
+}
+
+async function reconcileTrackerTimeouts(guild) {
+	const now = Date.now();
+	const timedOut = guild.members.cache.filter(m => !m.user.bot && m.communicationDisabledUntilTimestamp > now);
+	for (const [, member] of timedOut)
+		await reportTrackerTimeout(member.id, member.communicationDisabledUntilTimestamp);
+	if (timedOut.size > 0)
+		console.log(`Reconciled ${timedOut.size} active timeout(s) with the tracker`);
+}
+
 client.on('guildMemberUpdate', async (oldMember, newMember) => {
+	if (newMember.guild.id === config.guildId && !newMember.user.bot) {
+		const oldUntil = oldMember.communicationDisabledUntilTimestamp ?? null;
+		const newUntil = newMember.communicationDisabledUntilTimestamp ?? null;
+		if (oldUntil !== newUntil)
+			reportTrackerTimeout(newMember.id, newUntil);
+	}
 	const removedRoles = oldMember.roles.cache.filter(r => !newMember.roles.cache.has(r.id));
 	removedRoles.forEach(async (r) => {
 		await checkRemoveDependentRoles(newMember.guild, r, newMember);
@@ -4897,6 +4940,7 @@ function forumSyncTimerCallback() {
 	if (lastDate !== null && lastDate !== currentDate)
 		doDaily = true;
 	lastDate = currentDate;
+	reconcileTrackerTimeouts(guild);
 	doForumSync(null, null, guild, PERM_NONE, doDaily);
 	if (doDaily)
 		guild.members.prune({ days: 14, reason: 'Forum sync timer' })
@@ -5006,6 +5050,7 @@ client.on('clientReady', async function() {
 	console.log(`Bot has started, with ${client.users.cache.size} users, in ${client.channels.cache.size} channels of ${client.guilds.cache.size} guilds.`);
 
 	await updateGuildMembers(guild);
+	reconcileTrackerTimeouts(guild);
 	await updateGuildRoles(guild);
 	await with_retry(() => guild.commands.fetch());
 	await with_retry(() => client.application.commands.fetch());
