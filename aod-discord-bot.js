@@ -1659,6 +1659,39 @@ function getDivisionIdentifier(division) {
 	return division.guid || division.slug;
 }
 
+const trackerHealth = {};
+const trackerAlertRepeatMs = 60 * 60 * 1000;
+const trackerFailuresBeforeAlert = 3;
+
+function trackTrackerCall(name, ok, detail) {
+	const state = trackerHealth[name] ?? (trackerHealth[name] = { failures: 0, alertedAt: 0 });
+	let message = null;
+	if (ok) {
+		if (state.alertedAt)
+			message = `Tracker API call \`${name}\` is working again.`;
+		state.failures = 0;
+		state.alertedAt = 0;
+	} else {
+		state.failures++;
+		const authFailure = /^HTTP (401|403)/.test(detail);
+		const due = state.failures >= (authFailure ? 1 : trackerFailuresBeforeAlert);
+		if (due && Date.now() - state.alertedAt >= trackerAlertRepeatMs) {
+			state.alertedAt = Date.now();
+			const hint = authFailure
+				? 'The bot\'s API token may be missing a scope, or its owner may have lost access.'
+				: 'The tracker may be unreachable or returning errors.';
+			message = `Tracker API call \`${name}\` has failed ${state.failures} time(s) in a row (${detail}). ${hint}`;
+		}
+	}
+	if (!message)
+		return;
+	try {
+		sendGlobalNotification(client.guilds.resolve(config.guildId), message);
+	} catch (err) {
+		console.log(`Unable to send tracker health notification: ${err}`);
+	}
+}
+
 function getDivisionsFromTracker() {
 	let promise = new Promise(async function(resolve, reject) {
 		let now = new Date();
@@ -1676,10 +1709,18 @@ function getDivisionsFromTracker() {
 				}
 			}).catch(err => {
 				console.log(err);
-				return resolve(_divisions);
+				trackTrackerCall('divisions', false, 'unreachable');
+				return null;
 			});
+			if (!response)
+				return resolve(_divisions);
+			if (!response.ok) {
+				trackTrackerCall('divisions', false, `HTTP ${response.status}`);
+				return resolve(_divisions);
+			}
 			let body = await response.json();
 			if (body.data !== undefined) {
+				trackTrackerCall('divisions', true);
 				_divisions = {};
 				_lastDivisionsRefresh = now;
 				let len = body.data.length;
@@ -1716,6 +1757,7 @@ function getDivisionsFromTracker() {
 			resolve(_divisions);
 		} catch (e) {
 			console.log(e);
+			trackTrackerCall('divisions', false, 'unexpected response');
 			resolve(_divisions);
 		}
 	});
@@ -1769,9 +1811,17 @@ function updateTrackerDivisionData(divisionData, data) {
 			}
 		}).catch(err => {
 			console.log(err);
-			return reject('Failed to update divsision data');
+			trackTrackerCall('division-update', false, 'unreachable');
+			return null;
 		});
-		await response.json(); //wait for content to finish
+		if (!response)
+			return reject('Failed to update division data');
+		await response.json().catch(() => {});
+		if (!response.ok) {
+			trackTrackerCall('division-update', false, `HTTP ${response.status}`);
+			return reject('Failed to update division data');
+		}
+		trackTrackerCall('division-update', true);
 		resolve();
 	});
 	return promise;
@@ -4886,13 +4936,21 @@ async function reportTrackerTimeout(discordId, untilTimestamp) {
 		});
 		if (!response.ok) {
 			console.log(`Tracker rejected timeout report for ${discordId}: HTTP ${response.status}`);
+			trackTrackerCall('timeout-report', false, `HTTP ${response.status}`);
 			return false;
 		}
+		trackTrackerCall('timeout-report', true);
 		return true;
 	} catch (err) {
 		console.log(`Failed to report timeout for ${discordId} to tracker: ${err}`);
+		trackTrackerCall('timeout-report', false, 'unreachable');
 		return false;
 	}
+}
+
+async function probeTrackerAccess() {
+	await getDivisionsFromTracker();
+	await reportTrackerTimeout(client.user.id, null);
 }
 
 async function reconcileTrackerTimeouts(guild) {
@@ -4941,6 +4999,7 @@ function forumSyncTimerCallback() {
 		doDaily = true;
 	lastDate = currentDate;
 	reconcileTrackerTimeouts(guild);
+	probeTrackerAccess();
 	doForumSync(null, null, guild, PERM_NONE, doDaily);
 	if (doDaily)
 		guild.members.prune({ days: 14, reason: 'Forum sync timer' })
@@ -5051,6 +5110,7 @@ client.on('clientReady', async function() {
 
 	await updateGuildMembers(guild);
 	reconcileTrackerTimeouts(guild);
+	probeTrackerAccess();
 	await updateGuildRoles(guild);
 	await with_retry(() => guild.commands.fetch());
 	await with_retry(() => client.application.commands.fetch());
