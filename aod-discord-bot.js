@@ -3111,7 +3111,7 @@ async function getForumUsersForGroups(groups, allowPending) {
 				name: row.username,
 				pendingName: row.pending_name,
 				id: row.userid,
-				division: row.field13,
+				division: htmlEntitiesDecode(row.field13, { level: 'html5' }),
 				rank: row.field11,
 				rankAbbr: getRankAbbr(row.field11),
 				discordNickname: getDiscordNickname(row.pending ? row.pending_name : row.username, row.field11),
@@ -3150,7 +3150,7 @@ async function getForumInfoForMember(member, includePrivate) {
 		userData.push({
 			name: row.username,
 			id: row.userid,
-			division: row.field13,
+			division: htmlEntitiesDecode(row.field13, { level: 'html5' }),
 			rank: row.field11,
 			loaStatus: row.field14,
 			forumGroup: row.title,
