@@ -1652,6 +1652,21 @@ const fetchTimeout = (url, ms, { signal, ...options } = {}) => {
 	return promise.finally(() => clearTimeout(timeout));
 };
 
+function trackerApiFetch(path, { method = 'get', body, timeoutMs = 1000 } = {}) {
+	const headers = {
+		'User-Agent': 'Discord Bot',
+		'Accept': 'application/json',
+		'Authorization': `Bearer ${config.trackerAPIToken}`
+	};
+	if (body !== undefined)
+		headers['Content-Type'] = 'application/json';
+	return fetchTimeout(`${config.trackerAPIURL}${path}`, timeoutMs, {
+		method: method,
+		headers: headers,
+		body: body === undefined ? undefined : JSON.stringify(body)
+	});
+}
+
 var _divisions;
 var _lastDivisionsRefresh;
 
@@ -1667,14 +1682,7 @@ function getDivisionsFromTracker() {
 			return resolve(_divisions);
 		}
 		try {
-			let response = await fetchTimeout(`${config.trackerAPIURL}/divisions?include-shutdown&include-settings`, 1000, {
-				method: 'get',
-				headers: {
-					'User-Agent': 'Discord Bot',
-					'Accept': 'application/json',
-					'Authorization': `Bearer ${config.trackerAPIToken}`
-				}
-			}).catch(err => {
+			let response = await trackerApiFetch('/divisions?include-shutdown&include-settings').catch(err => {
 				console.log(err);
 				return resolve(_divisions);
 			});
@@ -1758,16 +1766,7 @@ function updateTrackerDivisionData(divisionData, data) {
 		const divisionIdentifier = getDivisionIdentifier(divisionData);
 		if (!divisionIdentifier)
 			return reject('Division does not have a guid or slug');
-		let response = await fetchTimeout(`${config.trackerAPIURL}/divisions/${encodeURIComponent(divisionIdentifier)}`, 1000, {
-			method: 'post',
-			body: JSON.stringify(data),
-			headers: {
-				'User-Agent': 'Discord Bot',
-				'Content-Type': 'application/json',
-				'Accept': 'application/json',
-				'Authorization': `Bearer ${config.trackerAPIToken}`
-			}
-		}).catch(err => {
+		let response = await trackerApiFetch(`/divisions/${encodeURIComponent(divisionIdentifier)}`, { method: 'post', body: data }).catch(err => {
 			console.log(err);
 			return reject('Failed to update divsision data');
 		});
@@ -4874,17 +4873,12 @@ async function reportTrackerTimeout(discordId, untilTimestamp) {
 	if (!config.trackerAPIURL || !config.trackerAPIToken)
 		return false;
 	try {
-		const response = await fetchTimeout(`${config.trackerAPIURL}/discord-timeouts`, 5000, {
+		const response = await trackerApiFetch('/discord-timeouts', {
 			method: 'post',
-			body: JSON.stringify({
+			timeoutMs: 5000,
+			body: {
 				discord_id: discordId,
 				until: untilTimestamp ? new Date(untilTimestamp).toISOString() : null
-			}),
-			headers: {
-				'User-Agent': 'Discord Bot',
-				'Content-Type': 'application/json',
-				'Accept': 'application/json',
-				'Authorization': `Bearer ${config.trackerAPIToken}`
 			}
 		});
 		if (!response.ok) {
