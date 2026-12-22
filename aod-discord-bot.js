@@ -3072,7 +3072,7 @@ async function getForumUsersForGroups(groups, allowPending) {
 		`  IF(f.field19 NOT LIKE "%#%" OR f.field19 LIKE "%#0", LOWER(f.field19), f.field19) AS field19,` +
 		`  f.field20,f.field11,f.field13,f.field23,f.field24,` +
 		`  (CASE WHEN (r.requester_id IS NOT NULL) THEN 1 ELSE 0 END) AS pending, ` +
-		`  (CASE WHEN (t.id IS NOT NULL) THEN 1 ELSE 0 END) AS trackermember, t.name AS pending_name, t.discord_avatar AS discord_avatar ` +
+		`  (CASE WHEN (t.id IS NOT NULL) THEN 1 ELSE 0 END) AS trackermember, t.name AS pending_name, t.discord_avatar AS discord_avatar, UNIX_TIMESTAMP(t.discord_timeout_until) AS timeout_until ` +
 		`FROM ${config.mysql.prefix}user AS u ` +
 		`INNER JOIN ${config.mysql.prefix}userfield AS f ON u.userid=f.userid ` +
 		`LEFT JOIN ${config.mysql.trackerPrefix}members AS t ON u.userid=t.clan_id ` +
@@ -3120,6 +3120,7 @@ async function getForumUsersForGroups(groups, allowPending) {
 				discordstatus: row.field24,
 				discordactivity: row.field23,
 				discordavatar: row.discord_avatar,
+				trackerTimeoutUntil: row.timeout_until ? Number(row.timeout_until) * 1000 : null,
 				pending: row.pending,
 				trackermember: row.trackermember,
 			};
@@ -3462,6 +3463,8 @@ function doForumSync(message, member, guild, perm, doDaily) {
 						console.log(error);
 						continue;
 					}
+					if (isMemberRole)
+						await reconcileForumUserTimeouts(guild, usersByIDOrDiscriminator);
 
 					date = new Date();
 					let epochMs = date.getTime();
@@ -4895,13 +4898,30 @@ async function reportTrackerTimeout(discordId, untilTimestamp) {
 	}
 }
 
-async function reconcileTrackerTimeouts(guild) {
+function activeTimeoutMs(untilMs, now) {
+	return untilMs > now ? Math.floor(untilMs / 1000) * 1000 : null;
+}
+
+async function reconcileForumUserTimeouts(guild, forumUsers) {
 	const now = Date.now();
-	const timedOut = guild.members.cache.filter(m => !m.user.bot && m.communicationDisabledUntilTimestamp > now);
-	for (const [, member] of timedOut)
-		await reportTrackerTimeout(member.id, member.communicationDisabledUntilTimestamp);
-	if (timedOut.size > 0)
-		console.log(`Reconciled ${timedOut.size} active timeout(s) with the tracker`);
+	let reported = 0;
+	for (const forumUser of Object.values(forumUsers)) {
+		if (!forumUser.trackermember || !forumUser.indexIsId)
+			continue;
+		const guildMember = guild.members.resolve(forumUser.discordid);
+		if (!guildMember)
+			continue;
+		const discordUntil = activeTimeoutMs(guildMember.communicationDisabledUntilTimestamp, now);
+		const trackerUntil = activeTimeoutMs(forumUser.trackerTimeoutUntil, now);
+		if (discordUntil === trackerUntil)
+			continue;
+		if (await reportTrackerTimeout(guildMember.id, discordUntil)) {
+			forumUser.trackerTimeoutUntil = discordUntil;
+			reported++;
+		}
+	}
+	if (reported > 0)
+		console.log(`Reported ${reported} timeout change(s) to the tracker`);
 }
 
 client.on('guildMemberUpdate', async (oldMember, newMember) => {
@@ -4940,7 +4960,6 @@ function forumSyncTimerCallback() {
 	if (lastDate !== null && lastDate !== currentDate)
 		doDaily = true;
 	lastDate = currentDate;
-	reconcileTrackerTimeouts(guild);
 	doForumSync(null, null, guild, PERM_NONE, doDaily);
 	if (doDaily)
 		guild.members.prune({ days: 14, reason: 'Forum sync timer' })
@@ -5050,7 +5069,6 @@ client.on('clientReady', async function() {
 	console.log(`Bot has started, with ${client.users.cache.size} users, in ${client.channels.cache.size} channels of ${client.guilds.cache.size} guilds.`);
 
 	await updateGuildMembers(guild);
-	reconcileTrackerTimeouts(guild);
 	await updateGuildRoles(guild);
 	await with_retry(() => guild.commands.fetch());
 	await with_retry(() => client.application.commands.fetch());
